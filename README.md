@@ -10,10 +10,11 @@ The data is provably fair: every fetch cycle is a UUID-tagged batch where all pr
 npm install
 cp .env.example .env.local    # fill in your API keys
 npm run dev                   # http://localhost:3000
-npm run cron                  # (second terminal) keeps fetching every 5 min
 ```
 
-Click **Fetch** on the homepage once to seed initial data. After a few batches, `/analytics` will have meaningful numbers.
+`npm run dev` alone is enough — the in-process poller in `src/instrumentation.ts` fetches every 60 seconds. If you want a dedicated cron worker (e.g. to run on a separate VM), `npm run cron` does the same on a standalone process; set `DISABLE_AUTO_POLL=1` when doing this so you don't double-poll.
+
+After a minute or two, `/analytics` and the asset cards will have meaningful numbers.
 
 ### Required env vars
 
@@ -36,7 +37,7 @@ Providers without keys silently skip themselves (no crashes).
 | `npm run dev` | Next.js dev server on port 3000 |
 | `npm run build` | Production build |
 | `npm run start` | Run the production build |
-| `npm run cron` | Standalone worker — fetches all quotes every 5 min |
+| `npm run cron` | Standalone worker — fetches every 60s (only needed if you want the fetcher out-of-process; set `DISABLE_AUTO_POLL=1` on the app) |
 | `npm run lint` | ESLint |
 
 ## Architecture
@@ -149,7 +150,7 @@ Easiest path:
 
 Serverless alt:
 - Deploy the app on Vercel
-- Use Vercel Cron (or GitHub Actions) to hit `/api/cron` every 5 min
+- Use Vercel Cron (or GitHub Actions) to hit `/api/cron` on the interval you want (the in-process poller won't run reliably on serverless)
 - Swap SQLite for Postgres/Turso if you need more than one instance
 
 ## Tech stack
@@ -158,6 +159,5 @@ Next.js 16 (App Router, Turbopack) · TypeScript · better-sqlite3 · Tailwind v
 
 ## Notes for devs
 
-- `dev-server.js` is the launcher used by `.claude/launch.json` (Claude preview tool). `start-dev.sh` is the terminal equivalent. Normal terminal workflow: just `npm run dev`.
-- `src/instrumentation.ts` patches global fetch to strip the invalid `referrer: "client"` header that ethers v5 emits on Node 18+. Leave it alone.
+- `src/instrumentation.ts` patches global fetch to strip the invalid `referrer: "client"` header that ethers v5 emits on Node 18+, and starts the in-process 60s auto-poller so `npm run dev` alone keeps the DB fresh. Leave it alone.
 - There's a known ESLint caution about `ethers@5` — it's intentional. Uniswap V3 Quoter calldata encoding needs it.
