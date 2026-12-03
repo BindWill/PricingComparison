@@ -20,9 +20,15 @@ function isOnChain(provider: string): boolean {
   return ON_CHAIN_TYPES.has(getProviderColor(provider).type);
 }
 
-// Helper: build route filter clause for SQL
+// Route filter clause. The filter comes from the ?token= query string, so it is always a bound
+// parameter (@route), never part of the SQL text. Pass routeParams(routeFilter) to the statement.
 function routeWhere(routeFilter?: string): string {
-  return routeFilter ? ` AND route_id LIKE '%${routeFilter}%'` : '';
+  return routeFilter ? ` AND route_id LIKE @route ESCAPE '\\'` : '';
+}
+
+// LIKE pattern for the filter, with LIKE's own wildcards escaped so they match literally.
+function routeParams(routeFilter?: string): { route: string } {
+  return { route: `%${(routeFilter ?? '').replace(/[\\%_]/g, (c) => `\\${c}`)}%` };
 }
 
 // ─── Venue leaderboard: win rate + trend per provider ───
@@ -53,7 +59,7 @@ export function getVenueLeaderboard(periodHours = 168, routeFilter?: string): Ar
     )
     SELECT provider, COUNT(*) as wins
     FROM winners GROUP BY provider
-  `).all(since) as Array<{ provider: string; wins: number }>;
+  `).all(since, routeParams(routeFilter)) as Array<{ provider: string; wins: number }>;
 
   const totalPerProvider = getDb().prepare(`
     WITH buckets AS (
@@ -61,13 +67,13 @@ export function getVenueLeaderboard(periodHours = 168, routeFilter?: string): Ar
       FROM quotes WHERE timestamp >= ?${rf}
     )
     SELECT COUNT(*) as total FROM buckets
-  `).get(since) as { total: number };
+  `).get(since, routeParams(routeFilter)) as { total: number };
 
   const routeCoverage = getDb().prepare(`
     SELECT provider, COUNT(DISTINCT route_id) as routes
     FROM quotes WHERE timestamp >= ?${rf}
     GROUP BY provider
-  `).all(since) as Array<{ provider: string; routes: number }>;
+  `).all(since, routeParams(routeFilter)) as Array<{ provider: string; routes: number }>;
 
   const coverageMap = new Map(routeCoverage.map((r) => [r.provider, r.routes]));
   const total = totalPerProvider.total;
@@ -95,7 +101,7 @@ export function getVenueLeaderboard(periodHours = 168, routeFilter?: string): Ar
     FROM winners
     GROUP BY provider, trend_bucket
     ORDER BY provider, trend_bucket
-  `).all(since, bucketSize, since) as Array<{ provider: string; trend_bucket: number; wins: number; total: number }>;
+  `).all(since, bucketSize, since, routeParams(routeFilter)) as Array<{ provider: string; trend_bucket: number; wins: number; total: number }>;
 
   const trendMap = new Map<string, number[]>();
   for (const row of trendRows) {
@@ -141,7 +147,7 @@ export function getHeadToHead(opponent: string, periodHours = 24, routeFilter?: 
     WHERE timestamp >= ?${rf}
       AND batch_id IS NOT NULL
       AND provider IN ('orda', ?)
-  `).all(since, opponent) as Array<{ batch_id: string; route_id: string; provider: string; effective_rate: number }>;
+  `).all(since, opponent, routeParams(routeFilter)) as Array<{ batch_id: string; route_id: string; provider: string; effective_rate: number }>;
 
   // Group by batch_id + route_id. Each cell represents a single fair comparison point.
   const cells = new Map<string, { route_id: string; orda?: number; opponent?: number }>();
@@ -219,7 +225,7 @@ export function getOnChainWinRate(periodHours = 24, routeFilter?: string): {
     SELECT bucket, route_id, provider, effective_rate
     FROM buckets
     ORDER BY bucket, route_id, effective_rate DESC
-  `).all(since) as Array<{ bucket: number; route_id: string; provider: string; effective_rate: number }>;
+  `).all(since, routeParams(routeFilter)) as Array<{ bucket: number; route_id: string; provider: string; effective_rate: number }>;
 
   // Group by bucket+route, filter to on-chain only, check if orda wins
   const groups = new Map<string, Array<{ provider: string; rate: number }>>();
@@ -262,7 +268,7 @@ export function getWinRateByType(periodHours = 24, routeFilter?: string): Record
     )
     SELECT bucket, route_id, provider, effective_rate
     FROM buckets ORDER BY bucket, route_id
-  `).all(since) as Array<{ bucket: number; route_id: string; provider: string; effective_rate: number }>;
+  `).all(since, routeParams(routeFilter)) as Array<{ bucket: number; route_id: string; provider: string; effective_rate: number }>;
 
   const groups = new Map<string, Array<{ provider: string; rate: number }>>();
   for (const row of rows) {
@@ -321,7 +327,7 @@ export function getWinRateByToken(periodHours = 24, routeFilter?: string): Array
       COUNT(DISTINCT bucket) as total
     FROM winners WHERE rn = 1
     GROUP BY route_id
-  `).all(since) as Array<{ route_id: string; orda_wins: number; total: number }>;
+  `).all(since, routeParams(routeFilter)) as Array<{ route_id: string; orda_wins: number; total: number }>;
 
   return rows.map((r) => ({
     routeId: r.route_id,
@@ -347,7 +353,7 @@ export function getEdgeAnalysis(periodHours = 24, routeFilter?: string): {
     )
     SELECT bucket, route_id, provider, effective_rate
     FROM buckets ORDER BY bucket, route_id
-  `).all(since) as Array<{ bucket: number; route_id: string; provider: string; effective_rate: number }>;
+  `).all(since, routeParams(routeFilter)) as Array<{ bucket: number; route_id: string; provider: string; effective_rate: number }>;
 
   const groups = new Map<string, Array<{ provider: string; rate: number }>>();
   for (const row of rows) {
@@ -414,11 +420,11 @@ export function getProviderReliability(periodHours = 24, routeFilter?: string): 
     FROM quotes WHERE timestamp >= ?${rf} AND batch_id IS NOT NULL
     GROUP BY provider
     ORDER BY quotes DESC
-  `).all(since) as Array<{ provider: string; quotes: number; routes: number; batches: number; avg_rate: number }>;
+  `).all(since, routeParams(routeFilter)) as Array<{ provider: string; quotes: number; routes: number; batches: number; avg_rate: number }>;
 
   const totalBatches = (getDb().prepare(`
     SELECT COUNT(DISTINCT batch_id) as c FROM quotes WHERE timestamp >= ?${rf} AND batch_id IS NOT NULL
-  `).get(since) as any).c || 0;
+  `).get(since, routeParams(routeFilter)) as any).c || 0;
 
   return rows.map((r) => ({
     provider: r.provider,
@@ -454,7 +460,7 @@ export function getHourlyPerformance(periodHours = 24, routeFilter?: string): Ar
       COUNT(*) as total
     FROM winners WHERE rn = 1
     GROUP BY hour ORDER BY hour
-  `).all(since) as Array<{ hour: number; orda_wins: number; total: number }>;
+  `).all(since, routeParams(routeFilter)) as Array<{ hour: number; orda_wins: number; total: number }>;
 
   return rows.map((r) => ({
     hour: r.hour,
@@ -494,7 +500,7 @@ export function getRouteScorecard(routeFilter?: string): Array<{
       COUNT(*) OVER (PARTITION BY route_id) as provider_count
     FROM ranked
     ORDER BY route_id, raw_rank
-  `).all() as Array<{
+  `).all(routeParams(routeFilter)) as Array<{
     route_id: string; provider: string; effective_rate: number;
     raw_rank: number; net_rank: number; provider_count: number;
   }>;
@@ -556,7 +562,7 @@ export function getVenueMetrics(periodHours = 24, routeFilter?: string): Array<{
     )
     SELECT bucket, route_id, provider, effective_rate
     FROM buckets ORDER BY bucket, route_id
-  `).all(since) as Array<{ bucket: number; route_id: string; provider: string; effective_rate: number }>;
+  `).all(since, routeParams(routeFilter)) as Array<{ bucket: number; route_id: string; provider: string; effective_rate: number }>;
 
   // Group into comparison buckets
   const groups = new Map<string, Array<{ provider: string; rate: number }>>();

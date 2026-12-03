@@ -27,6 +27,10 @@ export async function GET(request: NextRequest) {
 
   // Get route filter pattern for SQL LIKE if token specified
   // Token filter: match routes containing the token name
+  // Token symbols only. The filter is also bound as a parameter in every query (lib/analytics.ts).
+  if (token && !/^[a-z0-9]{1,16}$/i.test(token)) {
+    return NextResponse.json({ error: 'Invalid token filter' }, { status: 400 });
+  }
   const routeFilter = token ? token.toLowerCase() : undefined;
 
   // Available tokens for the filter UI
